@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>POCSAG Monitor</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<style>
+body {
+  margin: 0;
+  background: black;
+  color: #00ff00;
+  font-family: monospace;
+}
+
+/* ✅ Menu toujours visible */
+#menu {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 9999;
+  padding: 10px;
+  border-bottom: 1px solid #00ff00;
+  background: black;
+}
+
+button {
+  background: black;
+  color: #00ff00;
+  border: 1px solid #00ff00;
+  padding: 6px 12px;
+  margin-right: 5px;
+  cursor: pointer;
+}
+
+button.active {
+  background: #00ff00;
+  color: black;
+}
+
+/* ✅ On laisse de la place pour le menu fixe */
+#messages, #map {
+  display: none;
+  padding: 10px;
+  padding-top: 70px;
+}
+
+#messages {
+  white-space: pre-wrap;
+}
+
+/* ✅ hauteur ajustée */
+#map {
+  height: calc(100vh - 70px);
+}
+</style>
+</head>
+
+<body>
+
+<div id="menu">
+  <button id="btnMessages" class="active">Messages</button>
+  <button id="btnMap">Carte</button>
+</div>
+
+<div id="messages"></div>
+<div id="map"></div>
+
+<script>
+/* ===== ONGLET ===== */
+const btnMessages = document.getElementById("btnMessages");
+const btnMap = document.getElementById("btnMap");
+const messagesDiv = document.getElementById("messages");
+const mapDiv = document.getElementById("map");
+
+btnMessages.onclick = () => showTab("messages");
+btnMap.onclick = () => showTab("map");
+
+function showTab(tab) {
+  btnMessages.classList.remove("active");
+  btnMap.classList.remove("active");
+  messagesDiv.style.display = "none";
+  mapDiv.style.display = "none";
+
+  if (tab === "messages") {
+    btnMessages.classList.add("active");
+    messagesDiv.style.display = "block";
+  } else {
+    btnMap.classList.add("active");
+    mapDiv.style.display = "block";
+    map.invalidateSize();
+  }
+}
+
+/* ===== CARTE ===== */
+const map = L.map("map").setView([47.75, 7.33], 11);
+
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  attribution: "© OpenStreetMap"
+}).addTo(map);
+
+/* ===== STOCKAGE DES POINTS ===== */
+const markers = new Map();
+
+/* ===== AFFICHAGE ===== */
+const MAX_LINES = 2000;
+let lines = [];
+
+function formatTime(ts) {
+  try {
+    return new Date(ts).toLocaleTimeString("fr-FR");
+  } catch (e) {
+    return new Date().toLocaleTimeString("fr-FR");
+  }
+}
+
+function addMessageToUI(data) {
+  const time = data.timestamp ? formatTime(data.timestamp) : new Date().toLocaleTimeString("fr-FR");
+  const line = `[${time}] RIC:${data.ric} ${data.message}`;
+
+  // ✅ dernier message en haut
+  lines.unshift(line);
+
+  // ✅ limite 2000 lignes
+  if (lines.length > MAX_LINES) lines = lines.slice(0, MAX_LINES);
+
+  // ✅ affichage
+  messagesDiv.textContent = lines.join("\n") + "\n";
+
+  // ✅ rester en haut pour voir le dernier direct
+  messagesDiv.scrollTop = 0;
+}
+
+function addMarkerToMap(data) {
+  if (data.lat === null || data.lon === null) return;
+
+  const key = `${data.lat},${data.lon}`;
+  const now = Date.now();
+
+  // Tous les points passent en gris
+  markers.forEach(obj => {
+    obj.marker.setStyle({ color: "#999", fillColor: "#999" });
+  });
+
+  // Si déjà existant
+  if (markers.has(key)) {
+    const obj = markers.get(key);
+    obj.marker.setStyle({ color: "red", fillColor: "red" });
+    obj.timestamp = now;
+    return;
+  }
+
+  // Nouveau point
+  const marker = L.circleMarker([data.lat, data.lon], {
+    radius: 8,
+    color: "red",
+    fillColor: "red",
+    fillOpacity: 1
+  }).addTo(map);
+
+  marker.bindPopup(
+    `<b>RIC:</b> ${data.ric}<br>${data.message}`
+  );
+
+  markers.set(key, {
+    marker: marker,
+    timestamp: now
+  });
+}
+
+function handleIncoming(data) {
+  addMessageToUI(data);
+  addMarkerToMap(data);
+}
+
+/* ===== CHARGER L'HISTORIQUE SERVEUR (multi-PC) ===== */
+async function loadHistory() {
+  try {
+    const res = await fetch("/messages?limit=2000", { cache: "no-store" });
+    const json = await res.json();
+    if (!json.messages || !Array.isArray(json.messages)) return;
+
+    // On affiche l'historique (le plus ancien d'abord)
+    for (const m of json.messages) {
+      handleIncoming(m);
+    }
+  } catch (e) {
+    console.warn("Impossible de charger l'historique:", e);
+  }
+}
+
+/* ===== WEBSOCKET (ws/wss auto) ===== */
+function connectWS() {
+  const proto = (location.protocol === "https:") ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+  ws.onmessage = (event) => {
+    const data = JSON.parse(event.data);
+    handleIncoming(data);
+  };
+
+  ws.onclose = () => {
+    setTimeout(connectWS, 2000);
+  };
+
+  ws.onerror = () => {
+    try { ws.close(); } catch (e) {}
+  };
+}
+
+/* ===== NETTOYAGE 12H ===== */
+setInterval(() => {
+  const limit = Date.now() - (12 * 60 * 60 * 1000);
+
+  markers.forEach((obj, key) => {
+    if (obj.timestamp < limit) {
+      map.removeLayer(obj.marker);
+      markers.delete(key);
+    }
+  });
+}, 60 * 1000);
+
+/* ===== START ===== */
+showTab("messages");
+loadHistory().finally(() => {
+  connectWS();
+});
+</script>
+
+</body>
+</html>

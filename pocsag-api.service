@@ -1,0 +1,16 @@
+cat > ~/pocsag-app/systemd/pocsag-api.service <<'EOF'
+[Unit]
+Description=POCSAG FastAPI Server
+After=network.target
+
+[Service]
+User=__USER__
+WorkingDirectory=/opt/pocsag-app
+Environment="PATH=/opt/pocsag-app/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=/opt/pocsag-app/venv/bin/uvicorn server:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF

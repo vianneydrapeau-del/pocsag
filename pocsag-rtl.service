@@ -1,0 +1,17 @@
+cat > ~/pocsag-app/systemd/pocsag-rtl.service <<'EOF'
+[Unit]
+Description=POCSAG RTL-SDR Decoder
+After=network.target pocsag-api.service
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=/opt/pocsag-app
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=/opt/pocsag-app/pocsag_rtl.sh
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
